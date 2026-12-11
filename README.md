@@ -124,7 +124,7 @@ conn.writePlaintext(b"hello")?
 
 Handshakes return `tls.Error`. Its `kind()` is one of `Io`, `TimedOut`, `BadCertificate` (with `certificateError()`, an `x509.Error` saying why), `HandshakeFailed`, `AlertReceived` (with `alert()`, such as `"unknown_ca"`), `Decode`, `Unsupported` or `ClosedWithoutNotify`.
 
-Reading and writing a `Stream` go through `io.Reader` and `io.Writer`, so their errors are `io.Error`s: `InvalidData` for TLS problems, and `UnexpectedEof` when the peer hangs up without `close_notify`.
+Reading and writing a `Stream` go through `io.Reader` and `io.Writer`, so their errors are `io.Error`s: `InvalidData` for TLS problems, and `UnexpectedEof` when the peer hangs up without `close_notify`. Each carries the TLS error inside it, and `tls.Error.fromIo(e)` gets it back, with its kind, alert and certificate error.
 
 ---
 
