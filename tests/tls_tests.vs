@@ -132,6 +132,13 @@ func untrustedAndWrongName() {
     let err = pump(&mut c, &mut s).unwrapErr()
     assertEq(err.kind(), ErrorKind.BadCertificate)
     assertEq(err.certificateError().unwrap().kind(), x509.ErrorKind.UnknownIssuer)
+    // As an `io.Error` (what `Reader` returns) it keeps the TLS error.
+    let asIo = err.toIo()
+    assertEq(asIo.kind(), io.ErrorKind.InvalidData)
+    let back = tls.Error.fromIo(asIo)
+    assertEq(back.kind(), ErrorKind.BadCertificate)
+    assertEq(back.certificateError().unwrap().kind(), x509.ErrorKind.UnknownIssuer)
+    assertEq(tls.Error.fromIo(io.Error.other("reset")).kind(), ErrorKind.Io)
     // The server hears about it as an alert.
     let serverErr = s.receive(c.takeOutput().asSlice()).unwrapErr()
     assertEq(serverErr.kind(), ErrorKind.AlertReceived)

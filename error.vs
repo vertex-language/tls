@@ -70,7 +70,17 @@ implement Error {
         Error.new(ErrorKind.HandshakeFailed, ALERT_INTERNAL_ERROR, message)
     }
 
-    internal func fromIo(e: io.Error) -> Error {
+    /// The TLS error an `io.Error` from a TLS stream's `Reader` or `Writer`
+    /// stands for: the one `toIo` wrapped, or an `Io` error (`TimedOut` for
+    /// a timeout) holding it.
+    public func fromIo(e: io.Error) -> Error {
+        let wrapped = match e.getRef() {
+            Some(inner) => inner.downcastRef<Error>().cloned()
+            None => None
+        }
+        if let Some(original) = wrapped {
+            return original
+        }
         let kind = if e.kind() == io.ErrorKind.TimedOut { ErrorKind.TimedOut } else { ErrorKind.Io }
         Error { kind, message: "tls: I/O error", sendAlert: None, receivedAlert: None, certificate: None, io: Some(e) }
     }
@@ -122,20 +132,21 @@ implement Error {
         }
     }
 
-    /// As an `io.Error`, for `Reader` and `Writer`: I/O errors pass through,
-    /// timeouts are `TimedOut`, a missing `close_notify` is
-    /// `UnexpectedEof`, and the rest are `InvalidData` with this error's
-    /// message.
+    /// As an `io.Error`, for `Reader` and `Writer`: I/O errors pass through;
+    /// the rest wrap this error, as `TimedOut` for a timeout, `UnexpectedEof`
+    /// for a missing `close_notify` and `InvalidData` otherwise, so
+    /// `Error.fromIo` gets it back.
     public func toIo(&self) -> io.Error {
         match &self.io {
             Some(e) => return e.clone()
             None => {}
         }
-        match self.kind {
-            ErrorKind.TimedOut => io.Error.fromStatic(io.ErrorKind.TimedOut, self.message)
-            ErrorKind.ClosedWithoutNotify => io.Error.fromStatic(io.ErrorKind.UnexpectedEof, self.message)
-            _ => io.Error.fromStatic(io.ErrorKind.InvalidData, self.message)
+        let kind = match self.kind {
+            ErrorKind.TimedOut => io.ErrorKind.TimedOut
+            ErrorKind.ClosedWithoutNotify => io.ErrorKind.UnexpectedEof
+            _ => io.ErrorKind.InvalidData
         }
+        io.Error.wrap(kind, self.clone())
     }
 }
 
