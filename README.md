@@ -15,6 +15,16 @@ Most programs never import this package: [`http`](https://github.com/vertex-lang
 
 ## Installation
 
+Install Vertex, if you haven't yet:
+
+```bash
+curl -fsSL https://vertex-language.github.io/install.sh | sh
+```
+
+On Windows, run `irm https://vertex-language.github.io/install.ps1 | iex` in PowerShell.
+
+Then add `tls` to your module:
+
 ```bash
 vertex add tls --git https://github.com/vertex-language/tls
 ```
