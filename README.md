@@ -30,13 +30,15 @@ irm https://vertex-language.github.io/install.ps1 | iex
 Then add `tls` to your module:
 
 ```bash
-vertex add tls --git https://github.com/vertex-language/tls
+vertex add tls
 ```
 
-which writes this to your `vs.mod`:
+which adds this entry to your `vs.mod`:
 
-```
-require tls git https://github.com/vertex-language/tls
+```pkl
+deps {
+    tls = "*"
+}
 ```
 
 ---
