@@ -261,3 +261,31 @@ async func listenerIsANetListener() {
     assertEq(text(reply.asSlice()), "hi")
     assertEq(srv.await, 1)
 }
+
+@test
+func verifiedChainCacheIsPerNameAndRoots() {
+    let ca = testing.Authority.new()
+    let otherCa = testing.Authority.new()
+    let server = ServerConfig.new(ca.issue(&["localhost"]))
+    let client = ClientConfig.new().withRoots(ca.roots())
+    // The second handshake reuses the first one's verified chain.
+    var round: uint = 0
+    while round < 2 {
+        var c = Connection.client(&client, "localhost").unwrap()
+        var s = Connection.server(&server)
+        pump(&mut c, &mut s).unwrap()
+        roundTrip(&mut c, &mut s)
+        round += 1
+    }
+    // The same chain for another name is still refused.
+    var c2 = Connection.client(&client, "example.com").unwrap()
+    var s2 = Connection.server(&server)
+    let err2 = pump(&mut c2, &mut s2).unwrapErr()
+    assertEq(err2.certificateError().unwrap().kind(), x509.ErrorKind.NameMismatch)
+    // A config with other roots, built from this one, doesn't trust it.
+    let other = client.withRoots(otherCa.roots())
+    var c3 = Connection.client(&other, "localhost").unwrap()
+    var s3 = Connection.server(&server)
+    let err3 = pump(&mut c3, &mut s3).unwrapErr()
+    assertEq(err3.certificateError().unwrap().kind(), x509.ErrorKind.UnknownIssuer)
+}

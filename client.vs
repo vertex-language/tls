@@ -56,9 +56,9 @@ implement Connection {
         putExtension(&mut ext, EXT_SIGNATURE_ALGORITHMS, encodeSchemes(supportedSchemes().asSlice()).asSlice())
 
         var shares: Vec<uint8> = Vec.new()
-        for (group, key) in self.shares.iter() {
+        for (group, _, publicBytes) in self.shares.iter() {
             putU16(&mut shares, group.code())
-            putVec16(&mut shares, keySharePublic(key).asSlice())
+            putVec16(&mut shares, publicBytes.asSlice())
         }
         var sbody: Vec<uint8> = Vec.new()
         putVec16(&mut sbody, shares.asSlice())
@@ -125,7 +125,7 @@ implement Connection {
                     allowed = true
                 }
             }
-            for (g, _) in self.shares.iter() {
+            for (g, _, _) in self.shares.iter() {
                 if *g == group {
                     allowed = false
                 }
@@ -136,9 +136,9 @@ implement Connection {
             let first = self.transcript.clone()
             self.hashFirstClientHello(first.asSlice())
             self.transcript.extendFromSlice(raw)
-            let (k, _) = KeySharePrivate.generate(group)
+            let (k, publicBytes) = KeySharePrivate.generate(group)
             self.shares = Vec.new()
-            self.shares.push((group, k))
+            self.shares.push((group, k, publicBytes))
             self.writeChangeCipherSpec()
             let hello = match &sh.cookie {
                 Some(c) => self.buildClientHello(Some(c.asSlice()))
@@ -155,7 +155,7 @@ implement Connection {
         }
         var shared: Option<Vec<uint8>> = None
         var chosen: Option<Group> = None
-        for (g, key) in self.shares.iter() {
+        for (g, key, _) in self.shares.iter() {
             if g.code() == groupCode {
                 shared = Some(key.complete(serverShare.asSlice())?)
                 chosen = Some(*g)
@@ -310,12 +310,3 @@ implement Connection {
     }
 }
 
-/// The public bytes of a client key share, regenerated from the key.
-internal func keySharePublic(key: &KeySharePrivate) -> Vec<uint8> {
-    match key {
-        KeySharePrivate.Hybrid(k) => k.publicKey().toBytes()
-        KeySharePrivate.X(k) => toVec(&k.publicKey().toBytes())
-        KeySharePrivate.P256(k) => k.publicKey().toBytes()
-        KeySharePrivate.P384(k) => k.publicKey().toBytes()
-    }
-}

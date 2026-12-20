@@ -3,12 +3,12 @@
 package tls
 
 import { Debug, Formatter, Error as FmtError } from "fmt"
-import { Arc } from "sync"
+import { Arc, Mutex } from "sync"
 import { Duration, Timestamp } from "time"
 import fs from "fs"
 import env from "env"
 import { BlockingWriter } from "io"
-import { AnyPrivateKey, Signer } from "crypto"
+import { AnyPrivateKey, Signer, Sha256 } from "crypto"
 import x509 from "crypto/x509"
 
 /// A TLS protocol version.
@@ -244,6 +244,63 @@ internal struct ClientInner {
     groups: Vec<Group>
     suites: Vec<CipherSuite>
     keyLog: Option<KeyLog>
+    verified: Arc<Mutex<VerifiedChains>>
+}
+
+/// Chains the default verifier has accepted, so a reconnect to the same
+/// server with the same chain needn't check its signatures again (browsers
+/// keep the same kind of cache). An entry names the server and every
+/// certificate's bytes; it lasts until the chain's earliest expiry, and at
+/// most `VERIFIED_TTL_SECS`. Each config built by a `with…` method starts
+/// with an empty cache, so a change of roots never reuses a result.
+internal struct VerifiedChains {
+    entries: Vec<([uint8; 32], int64)>
+}
+
+const VERIFIED_MAX: uint = 64
+const VERIFIED_TTL_SECS: int64 = 600
+
+implement VerifiedChains {
+    func new() -> VerifiedChains { VerifiedChains { entries: Vec.new() } }
+
+    func key(chain: &[x509.Certificate], serverName: &string) -> [uint8; 32] {
+        var h = Sha256.new()
+        let nameLen = serverName.len() as uint64
+        h.update(&nameLen.toBeBytes())
+        h.update(serverName.asBytes())
+        for c in chain.iter() {
+            let der = c.toDer()
+            let len = der.len() as uint64
+            h.update(&len.toBeBytes())
+            h.update(der)
+        }
+        let d = h.finalize()
+        var out: [uint8; 32] = [0; 32]
+        out.copyFromSlice(d.asBytes())
+        out
+    }
+
+    func contains(&mut self, key: &[uint8; 32], now: int64) -> bool {
+        var i: uint = 0
+        while i < self.entries.len() {
+            if self.entries[i].1 <= now {
+                self.entries.swapRemove(i)
+                continue
+            }
+            if self.entries[i].0 == *key {
+                return true
+            }
+            i += 1
+        }
+        false
+    }
+
+    func insert(&mut self, key: [uint8; 32], until: int64) {
+        if self.entries.len() >= VERIFIED_MAX {
+            self.entries.remove(0)
+        }
+        self.entries.push((key, until))
+    }
 }
 
 implement ClientConfig {
@@ -259,11 +316,16 @@ implement ClientConfig {
                 groups: defaultGroups(),
                 suites: defaultSuites(),
                 keyLog: None,
+                verified: Arc.new(Mutex.new(VerifiedChains.new())),
             }),
         }
     }
 
-    func change(&self) -> ClientInner { (*self.inner).clone() }
+    func change(&self) -> ClientInner {
+        var i = (*self.inner).clone()
+        i.verified = Arc.new(Mutex.new(VerifiedChains.new()))
+        i
+    }
 
     /// Trusts `roots` instead of the OS's.
     public func withRoots(&self, roots: RootStore) -> ClientConfig {
@@ -329,11 +391,23 @@ implement ClientConfig {
         match &self.inner.verifier {
             Some(v) => v.verify(chain, serverName, now)?
             None => {
+                let key = VerifiedChains.key(chain, serverName)
+                if self.inner.verified.lock().contains(&key, now) {
+                    return
+                }
                 let roots = match &self.inner.roots {
                     Some(r) => r.clone()
                     None => RootStore.system()
                 }
-                RootVerifier { roots }.verify(chain, serverName, now)?
+                let options = x509.VerifyOptions.new(now).withName(serverName).withPurpose(x509.Purpose.ServerAuth)
+                let path = x509.verifyChain(&chain[0], &chain[1..], roots.certificates(), &options)?
+                var until = now + VERIFIED_TTL_SECS
+                for c in path.iter() {
+                    if c.notAfter() < until {
+                        until = c.notAfter()
+                    }
+                }
+                self.inner.verified.lock().insert(key, until)
             }
         }
     }

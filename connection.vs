@@ -8,6 +8,7 @@ import { ByteBuffer } from "bytes"
 import { IpAddress } from "net"
 import random from "random"
 import { Timestamp } from "time"
+import mem from "mem"
 import { SignatureAlgorithm, constantTimeEquals } from "crypto"
 import x509 from "crypto/x509"
 
@@ -67,7 +68,7 @@ public struct Connection {
     schedule: Option<KeySchedule>
     clientRandom: [uint8; 32]
     sessionId: Vec<uint8>
-    shares: Vec<(Group, KeySharePrivate)>
+    shares: Vec<(Group, KeySharePrivate, Vec<uint8>)>
     seenRetry: bool
     retryGroup: Option<Group>
     ccsSent: bool
@@ -103,18 +104,7 @@ implement Connection {
         if groups.isEmpty() || config.inner.suites.isEmpty() {
             raise Error.local("tls: no groups or cipher suites configured")
         }
-        let (k, _) = KeySharePrivate.generate(groups[0])
-        c.shares.push((groups[0], k))
-        // With the hybrid first, also send X25519 so servers without
-        // ML-KEM needn't ask again.
-        if groups[0] == Group.X25519MlKem768 {
-            for g in groups.iter() {
-                if *g == Group.X25519 {
-                    let (k2, _) = KeySharePrivate.generate(Group.X25519)
-                    c.shares.push((Group.X25519, k2))
-                }
-            }
-        }
+        c.shares = KeySharePrivate.clientShares(groups.asSlice())
         let hello = c.buildClientHello(None)
         c.transcript.extendFromSlice(hello.asSlice())
         c.writeHandshake(hello.asSlice())
@@ -194,6 +184,13 @@ implement Connection {
         out
     }
 
+    /// The bytes waiting to be sent, without taking them: write them, then
+    /// call `clearOutput`.
+    public func pendingOutput(&self) -> &[uint8] { self.outgoing.asSlice() }
+
+    /// Drops the bytes `pendingOutput` returned, keeping the buffer.
+    public func clearOutput(&mut self) { self.outgoing.clear() }
+
     /// Appends the bytes waiting to be sent to `out`.
     public func transmit(&mut self, out: &mut ByteBuffer) {
         out.extendFromSlice(self.outgoing.asSlice())
@@ -211,11 +208,7 @@ implement Connection {
     public func readPlaintext(&mut self, buf: &mut [uint8]) -> uint {
         let available = self.plaintext.len() - self.plainPos
         let n = if buf.len() < available { buf.len() } else { available }
-        var i: uint = 0
-        while i < n {
-            buf[i] = self.plaintext[self.plainPos + i]
-            i += 1
-        }
+        buf[0..n].copyFromSlice(&self.plaintext[self.plainPos..self.plainPos + n])
         self.plainPos += n
         if self.plainPos == self.plaintext.len() {
             self.plaintext.clear()
@@ -274,36 +267,44 @@ implement Connection {
     // ------------------------------------------------------------------
 
     func processRecords(&mut self) raises Error {
+        // Records are decrypted in place, so work on the buffer outside
+        // `self`; on an error the connection has failed anyway.
+        var incoming = mem.replace(&mut self.incoming, Vec.new())
         var pos: uint = 0
         loop {
-            if self.incoming.len() - pos < 5 {
+            if incoming.len() - pos < 5 {
                 break
             }
-            let contentType = self.incoming[pos]
-            let length = ((self.incoming[pos + 3] as uint) << 8) | (self.incoming[pos + 4] as uint)
-            if self.incoming[pos + 1] != 0x03 {
+            let contentType = incoming[pos]
+            let length = ((incoming[pos + 3] as uint) << 8) | (incoming[pos + 4] as uint)
+            if incoming[pos + 1] != 0x03 {
                 raise Error.decode("tls: not a TLS record")
             }
             if length > MAX_PLAINTEXT + 256 {
                 raise Error.new(ErrorKind.Decode, ALERT_RECORD_OVERFLOW, "tls: record too large")
             }
-            if self.incoming.len() - pos < 5 + length {
+            if incoming.len() - pos < 5 + length {
                 break
             }
-            let header = toVec(&self.incoming[pos..pos + 5])
-            let body = toVec(&self.incoming[pos + 5..pos + 5 + length])
+            let header: [uint8; 5] = [incoming[pos], incoming[pos + 1], incoming[pos + 2], incoming[pos + 3], incoming[pos + 4]]
+            let bodyStart = pos + 5
             pos += 5 + length
-            self.processRecord(contentType, header.asSlice(), body.asSlice())?
+            self.processRecord(contentType, &header, &mut incoming[bodyStart..pos])?
             if self.peerClosed {
                 break
             }
         }
-        // Drop what was consumed.
-        let rest = toVec(&self.incoming[pos..self.incoming.len()])
-        self.incoming = rest
+        // Keep the unprocessed tail at the front, reusing the buffer.
+        let rest = incoming.len() - pos
+        if pos > 0 && rest > 0 {
+            let len = incoming.len()
+            incoming.copyWithin(pos..len, 0)
+        }
+        incoming.truncate(rest)
+        self.incoming = incoming
     }
 
-    func processRecord(&mut self, contentType: uint8, header: &[uint8], body: &[uint8]) raises Error {
+    func processRecord(&mut self, contentType: uint8, header: &[uint8], body: &mut [uint8]) raises Error {
         if contentType == CONTENT_CHANGE_CIPHER_SPEC {
             // Middlebox compatibility: a lone 0x01 during the handshake.
             if self.isHandshaking() && body.len() == 1 && body[0] == 1 {
@@ -311,12 +312,12 @@ implement Connection {
             }
             raise Error.unexpected("tls: unexpected change_cipher_spec")
         }
-        let (realType, payload) = match &mut self.readCipher {
+        let (realType, payloadLen) = match &mut self.readCipher {
             Some(cipher) => {
                 if contentType != CONTENT_APPLICATION_DATA {
                     raise Error.unexpected("tls: unencrypted record after keys changed")
                 }
-                cipher.decrypt(header, body)?
+                cipher.decryptInPlace(header, body)?
             }
             None => {
                 if contentType == CONTENT_APPLICATION_DATA {
@@ -325,9 +326,10 @@ implement Connection {
                 if body.len() > MAX_PLAINTEXT {
                     raise Error.new(ErrorKind.Decode, ALERT_RECORD_OVERFLOW, "tls: record too large")
                 }
-                (contentType, toVec(body))
+                (contentType, body.len())
             }
         }
+        let payload = &body[0..payloadLen]
         if realType == CONTENT_ALERT {
             if payload.len() != 2 {
                 raise Error.decode("tls: malformed alert")
@@ -350,7 +352,7 @@ implement Connection {
             if payload.isEmpty() {
                 raise Error.unexpected("tls: empty handshake record")
             }
-            self.hsBuf.extendFromSlice(payload.asSlice())
+            self.hsBuf.extendFromSlice(payload)
             return self.processHandshake()?
         }
         if realType == CONTENT_APPLICATION_DATA {
@@ -360,7 +362,7 @@ implement Connection {
             if !self.hsBuf.isEmpty() {
                 raise Error.unexpected("tls: application data inside a handshake message")
             }
-            self.plaintext.extendFromSlice(payload.asSlice())
+            self.plaintext.extendFromSlice(payload)
             return
         }
         raise Error.unexpected("tls: unknown record type")
@@ -508,11 +510,10 @@ implement Connection {
         var pos: uint = 0
         loop {
             let n = if data.len() - pos < MAX_PLAINTEXT { data.len() - pos } else { MAX_PLAINTEXT }
-            let record = match &mut self.writeCipher {
-                Some(c) => c.encrypt(contentType, &data[pos..pos + n])
+            match &mut self.writeCipher {
+                Some(c) => c.encryptInto(contentType, &data[pos..pos + n], &mut self.outgoing)
                 None => return
             }
-            self.outgoing.extendFromSlice(record.asSlice())
             pos += n
             if pos >= data.len() {
                 break

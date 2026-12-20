@@ -7,7 +7,9 @@ import io from "io"
 import { Reader, Writer, BlockingReader, BlockingWriter } from "io"
 import task from "task"
 
-const READ_CHUNK: uint = 18 * 1024
+/// Bytes asked of the underlying stream per read: several records, so a
+/// bulk download takes few system calls.
+const READ_CHUNK: uint = 64 * 1024
 
 /// A TLS connection over `S`, after the handshake. Read and write it like
 /// `S`; `close` sends `close_notify` before closing `S`.
@@ -72,8 +74,8 @@ implement<S: Reader + Writer> Stream<S> {
 
     async func sendPending(&mut self) raises Error {
         if self.conn.hasOutput() {
-            let out = self.conn.takeOutput()
-            self.io.writeAll(out.asSlice()).await?
+            self.io.writeAll(self.conn.pendingOutput()).await?
+            self.conn.clearOutput()
             self.io.flush().await?
         }
     }
@@ -177,8 +179,8 @@ implement<S: BlockingReader + BlockingWriter> Stream<S> {
 
     func sendPendingBlocking(&mut self) raises Error {
         if self.conn.hasOutput() {
-            let out = self.conn.takeOutput()
-            self.io.writeAllBlocking(out.asSlice())?
+            self.io.writeAllBlocking(self.conn.pendingOutput())?
+            self.conn.clearOutput()
             self.io.flushBlocking()?
         }
     }

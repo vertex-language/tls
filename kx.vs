@@ -8,6 +8,8 @@ import { P256, P384, X25519MlKem768 } from "crypto"
 import ecdh from "crypto/ecdh"
 import hybrid from "crypto/hybrid"
 import x25519 from "crypto/x25519"
+import mlkem from "crypto/mlkem"
+import { MlKem768 } from "crypto"
 
 /// A key exchange group.
 @derive(Clone, Copy, PartialEq, Eq, Debug)
@@ -97,6 +99,38 @@ implement KeySharePrivate {
                 (KeySharePrivate.P384(k), publicBytes)
             }
         }
+    }
+
+    /// The client's first key shares for `groups`, each with its public
+    /// bytes. With the hybrid first and X25519 also configured, both shares
+    /// are sent and share one X25519 key (as Chrome does), so servers
+    /// without ML-KEM needn't ask again and the key costs one base-point
+    /// multiply.
+    internal func clientShares(groups: &[Group]) -> Vec<(Group, KeySharePrivate, Vec<uint8>)> {
+        var out: Vec<(Group, KeySharePrivate, Vec<uint8>)> = Vec.new()
+        var withX25519 = false
+        if groups[0] == Group.X25519MlKem768 {
+            for g in groups.iter() {
+                if *g == Group.X25519 {
+                    withX25519 = true
+                }
+            }
+        }
+        if !withX25519 {
+            let (k, publicBytes) = KeySharePrivate.generate(groups[0])
+            out.push((groups[0], k, publicBytes))
+            return out
+        }
+        let classic = x25519.PrivateKey.generate()
+        let classicPub = classic.publicKey().toBytes()
+        let copy = x25519.PrivateKey.fromBytes(classic.toBytes().exposeSecret()).unwrap()
+        let pq = mlkem.PrivateKey<MlKem768>.generate()
+        var hybridPub = pq.publicKey().toBytes()
+        hybridPub.extendFromSlice(&classicPub)
+        let hybridKey = hybrid.PrivateKey<X25519MlKem768>.fromComponents(pq, copy)
+        out.push((Group.X25519MlKem768, KeySharePrivate.Hybrid(hybridKey), hybridPub))
+        out.push((Group.X25519, KeySharePrivate.X(classic), toVec(&classicPub)))
+        out
     }
 
     /// The shared secret from the server's key share.

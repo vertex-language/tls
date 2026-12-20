@@ -198,6 +198,29 @@ implement AeadKey {
         }
     }
 
+    /// Encrypts `buffer` in place and returns the tag.
+    internal func sealInPlace(&self, nonce: &[uint8; 12], aad: &[uint8], buffer: &mut [uint8]) -> [uint8; 16] {
+        match self {
+            AeadKey.A128(k) => k.sealInPlaceDetached(nonce, aad, buffer)
+            AeadKey.A256(k) => k.sealInPlaceDetached(nonce, aad, buffer)
+            AeadKey.ChaCha(k) => k.sealInPlaceDetached(nonce, aad, buffer)
+        }
+    }
+
+    /// Checks and decrypts `buffer` (ciphertext then tag) in place,
+    /// returning the plaintext length.
+    internal func openInPlace(&self, nonce: &[uint8; 12], aad: &[uint8], buffer: &mut [uint8]) -> Option<uint> {
+        let opened = match self {
+            AeadKey.A128(k) => k.openInPlace(nonce, aad, buffer)
+            AeadKey.A256(k) => k.openInPlace(nonce, aad, buffer)
+            AeadKey.ChaCha(k) => k.openInPlace(nonce, aad, buffer)
+        }
+        match opened {
+            Ok(p) => Some(p.len())
+            Err(_) => None
+        }
+    }
+
     internal func open(&self, nonce: &[uint8; 12], sealed: &[uint8], aad: &[uint8]) -> Option<Vec<uint8>> {
         let opened = match self {
             AeadKey.A128(k) => k.open(nonce, sealed, aad)
@@ -259,17 +282,51 @@ implement RecordCipher {
     /// Protects one record's worth of `payload` of `contentType`, returning
     /// the whole record.
     internal func encrypt(&mut self, contentType: uint8, payload: &[uint8]) -> Vec<uint8> {
-        var inner: Vec<uint8> = Vec.withCapacity(payload.len() + 1)
-        inner.extendFromSlice(payload)
-        inner.push(contentType)
-        let length = inner.len() + 16
-        let header: [uint8; 5] = [CONTENT_APPLICATION_DATA, 0x03, 0x03, (length >> 8) as uint8, length as uint8]
-        let sealed = self.aead.seal(&self.nonce(), inner.asSlice(), &header)
-        self.seq += 1
-        var out: Vec<uint8> = Vec.withCapacity(5 + sealed.len())
-        out.extendFromSlice(&header)
-        out.extendFromSlice(sealed.asSlice())
+        var out: Vec<uint8> = Vec.withCapacity(payload.len() + 22)
+        self.encryptInto(contentType, payload, &mut out)
         out
+    }
+
+    /// Appends the protected record for `payload` to `out`: the header and
+    /// inner plaintext are written there, then encrypted in place.
+    internal func encryptInto(&mut self, contentType: uint8, payload: &[uint8], out: &mut Vec<uint8>) {
+        let length = payload.len() + 1 + 16
+        let header: [uint8; 5] = [CONTENT_APPLICATION_DATA, 0x03, 0x03, (length >> 8) as uint8, length as uint8]
+        out.reserve(5 + length)
+        let start = out.len() + 5
+        out.extendFromSlice(&header)
+        out.extendFromSlice(payload)
+        out.push(contentType)
+        let end = out.len()
+        let tag = self.aead.sealInPlace(&self.nonce(), &header, &mut out[start..end])
+        out.extendFromSlice(&tag)
+        self.seq += 1
+    }
+
+    /// Opens a record in place: `body` is its ciphertext and tag, `header`
+    /// its 5 bytes. Returns the real content type and how many bytes at the
+    /// start of `body` are now plaintext.
+    internal func decryptInPlace(&mut self, header: &[uint8], body: &mut [uint8]) raises Error -> (uint8, uint) {
+        if body.len() > MAX_PLAINTEXT + 256 {
+            raise Error.new(ErrorKind.Decode, ALERT_RECORD_OVERFLOW, "tls: record too large")
+        }
+        let opened = match self.aead.openInPlace(&self.nonce(), header, body) {
+            Some(n) => n
+            None => raise Error.new(ErrorKind.Decode, ALERT_BAD_RECORD_MAC, "tls: record failed to decrypt")
+        }
+        self.seq += 1
+        // Strip zero padding; the last non-zero byte is the content type.
+        var end = opened
+        while end > 0 && body[end - 1] == 0 {
+            end -= 1
+        }
+        if end == 0 {
+            raise Error.unexpected("tls: record has no content type")
+        }
+        if end - 1 > MAX_PLAINTEXT {
+            raise Error.new(ErrorKind.Decode, ALERT_RECORD_OVERFLOW, "tls: record too large")
+        }
+        (body[end - 1], end - 1)
     }
 
     /// Opens a record (`header` is its 5 bytes), returning the real content
