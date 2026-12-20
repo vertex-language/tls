@@ -14,37 +14,31 @@ import { TcpListener } from "net"
 import testing from "tls/testing"
 import "task"
 
-async func main() -> Result<(), tls.Error> {
+async func main() raises tls.Error {
     let args = env.args()
     let addr = if args.len() > 1 { args[1].clone() } else { "127.0.0.1:8443".toString() }
     let ca = testing.Authority.new()
     let _ = fs.writeText("ca.pem", &ca.certificate().toPem()).await
     let config = tls.ServerConfig.new(ca.issue(&["localhost", "127.0.0.1"])).withAlpn(&["http/1.1"])
 
-    let listener = TcpListener.bind(addr.asStr()).await.unwrap()
+    let listener = TcpListener.bind(addr.asStr()).await?
     println("listening on {addr} (CA in ca.pem)")
     loop {
-        let (tcp, peer) = listener.accept().await.unwrap()
+        let (tcp, peer) = listener.accept().await?
         let config = config.clone()
         task.spawn(async {
-            var stream = match config.accept(tcp).await {
-                Ok(s) => s
-                Err(e) => {
-                    println("{peer}: handshake failed: {e}")
-                    return
-                }
+            var stream = try { config.accept(tcp).await? } except e {
+                println("{peer}: handshake failed: {e}")
+                return
             }
             println("{peer}: {} {} alpn={:?}", stream.info().cipherSuite(), stream.info().group(), stream.info().alpn())
             var buf: [uint8; 4096] = [0; 4096]
             loop {
-                let n = match stream.read(&mut buf).await {
-                    Ok(0) => break
-                    Ok(n) => n
-                    Err(e) => {
-                        println("{peer}: {e}")
-                        break
-                    }
+                let n = try { stream.read(&mut buf).await? } except e {
+                    println("{peer}: {e}")
+                    break
                 }
+                if n == 0 { break }
                 // Answer HTTP requests so curl gets a response.
                 if string.fromUtf8Lossy(&buf[0..n]).startsWith("GET ") {
                     let _ = stream.writeAll(b"HTTP/1.1 200 OK\r\nContent-Length: 13\r\nConnection: close\r\n\r\nhello, tls!\r\n").await

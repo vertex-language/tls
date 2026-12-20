@@ -2,7 +2,7 @@
 
 package tls
 
-import { Debug, Display, Formatter, Result as FmtResult } from "fmt"
+import { Debug, Display, Formatter, Error as FmtError } from "fmt"
 import { Error as CoreError } from "error"
 import { Result as CoreResult } from "result"
 import io from "io"
@@ -151,19 +151,19 @@ implement Error {
 }
 
 implement Display for Error {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
+    func fmt(&self, f: &mut Formatter) raises FmtError {
         match &self.io {
             Some(e) => {
                 f.writeStr("tls: ")?;
-                Display.fmt(e, f)
+                Display.fmt(e, f)?
             }
-            None => f.writeStr(self.message)
+            None => f.writeStr(self.message)?
         }
     }
 }
 
 implement Debug for Error {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
+    func fmt(&self, f: &mut Formatter) raises FmtError {
         var d = f.debugStruct("Error")
         d.field("kind", &self.kind)
         d.field("message", &self.message)
@@ -176,11 +176,27 @@ implement Debug for Error {
         if let Some(a) = self.receivedAlert {
             d.field("alert", &alertName(a))
         }
-        d.finish()
+        d.finish()?
     }
 }
 
 implement CoreError for Error {}
+
+/// As `Error.fromIo`.
+implement From<io.Error> for Error {
+    func from(e: io.Error) -> Error { Error.fromIo(e) }
+}
+
+/// A certificate that couldn't be read or wasn't trusted: `BadCertificate`,
+/// with the reason in `certificateError`.
+implement From<x509.Error> for Error {
+    func from(e: x509.Error) -> Error { Error.badCertificate(e) }
+}
+
+/// As `Error.toIo`.
+implement From<Error> for io.Error {
+    func from(e: Error) -> io.Error { e.toIo() }
+}
 
 // Alert descriptions (RFC 8446 section 6).
 internal const ALERT_CLOSE_NOTIFY: uint8 = 0

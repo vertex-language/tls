@@ -2,7 +2,7 @@
 
 package tls
 
-import { Debug, Formatter, Result as FmtResult } from "fmt"
+import { Debug, Formatter, Error as FmtError } from "fmt"
 import io from "io"
 import { Reader, Writer, BlockingReader, BlockingWriter } from "io"
 import task from "task"
@@ -51,123 +51,103 @@ implement<S> Stream<S> {
 
 implement<S: Reader + Writer> Stream<S> {
     /// Runs the handshake for `conn` over `io`.
-    internal async func handshake(inner: S, conn: Connection) -> Result<Stream<S>> {
+    internal async func handshake(inner: S, conn: Connection) raises Error -> Stream<S> {
         var s = Stream.new(inner, conn)
         loop {
             s.sendPending().await?
             if !s.conn.isHandshaking() {
                 break
             }
-            let n = match s.io.read(s.buf.asMutSlice()).await {
-                Ok(n) => n
-                Err(e) => return Err(Error.fromIo(e))
-            }
+            let n = s.io.read(s.buf.asMutSlice()).await?
             if n == 0 {
-                return Err(Error.fromIo(io.Error.fromStatic(io.ErrorKind.UnexpectedEof, "connection closed during the TLS handshake")))
+                raise io.Error.fromStatic(io.ErrorKind.UnexpectedEof, "connection closed during the TLS handshake")
             }
-            if let Err(e) = s.conn.receive(&s.buf[0..n]) {
+            try { s.conn.receive(&s.buf[0..n])? } except e {
                 let _ = s.sendPending().await
-                return Err(e)
+                raise e
             }
         }
-        Ok(s)
+        s
     }
 
-    async func sendPending(&mut self) -> Result<()> {
+    async func sendPending(&mut self) raises Error {
         if self.conn.hasOutput() {
             let out = self.conn.takeOutput()
-            if let Err(e) = self.io.writeAll(out.asSlice()).await {
-                return Err(Error.fromIo(e))
-            }
-            if let Err(e) = self.io.flush().await {
-                return Err(Error.fromIo(e))
-            }
+            self.io.writeAll(out.asSlice()).await?
+            self.io.flush().await?
         }
-        Ok(())
     }
 }
 
 implement<S: Reader + Writer> Reader for Stream<S> {
-    async func read(&mut self, buf: &mut [uint8]) -> io.Result<uint> {
+    async func read(&mut self, buf: &mut [uint8]) raises io.Error -> uint {
         loop {
             if self.conn.hasPlaintext() {
-                return Ok(self.conn.readPlaintext(buf))
+                return self.conn.readPlaintext(buf)
             }
             if self.conn.isPeerClosed() || buf.len() == 0 {
-                return Ok(0)
+                return 0
             }
             let n = self.io.read(self.buf.asMutSlice()).await?
             if n == 0 {
-                return Err(Error.closedWithoutNotify().toIo())
+                raise Error.closedWithoutNotify()
             }
             let received = self.conn.receive(&self.buf[0..n])
             // Alerts and KeyUpdate replies go out either way.
-            if let Err(e) = self.sendPending().await {
-                return Err(e.toIo())
-            }
-            if let Err(e) = received {
-                return Err(e.toIo())
-            }
+            self.sendPending().await?
+            received?
         }
     }
 }
 
 implement<S: Reader + Writer> Writer for Stream<S> {
-    async func write(&mut self, buf: &[uint8]) -> io.Result<uint> {
+    async func write(&mut self, buf: &[uint8]) raises io.Error -> uint {
         if buf.isEmpty() {
-            return Ok(0)
+            return 0
         }
-        if let Err(e) = self.conn.writePlaintext(buf) {
-            return Err(e.toIo())
-        }
-        if let Err(e) = self.sendPending().await {
-            return Err(e.toIo())
-        }
-        Ok(buf.len())
+        self.conn.writePlaintext(buf)?
+        self.sendPending().await?
+        buf.len()
     }
 
-    async func flush(&mut self) -> io.Result<()> {
-        self.io.flush().await
+    async func flush(&mut self) raises io.Error {
+        self.io.flush().await?
     }
 
-    async func close(&mut self) -> io.Result<()> {
+    async func close(&mut self) raises io.Error {
         self.conn.close()
-        if let Err(e) = self.sendPending().await {
-            return Err(e.toIo())
-        }
-        self.io.close().await
+        self.sendPending().await?
+        self.io.close().await?
     }
 }
 
 implement ClientConfig {
     /// Runs a client handshake with `serverName` over `io`.
-    public async func connect<S: Reader + Writer>(&self, serverName: &string, io: S) -> Result<Stream<S>> {
+    public async func connect<S: Reader + Writer>(&self, serverName: &string, io: S) raises Error -> Stream<S> {
         let conn = Connection.client(self, serverName)?
-        Stream.handshake(io, conn).await
+        Stream.handshake(io, conn).await?
     }
 
     /// `connect` for blocking streams.
-    public func connectBlocking<S: BlockingReader + BlockingWriter>(&self, serverName: &string, io: S) -> Result<Stream<S>> {
+    public func connectBlocking<S: BlockingReader + BlockingWriter>(&self, serverName: &string, io: S) raises Error -> Stream<S> {
         let conn = Connection.client(self, serverName)?
-        Stream.handshakeBlocking(io, conn)
+        Stream.handshakeBlocking(io, conn)?
     }
 }
 
 implement ServerConfig {
     /// Runs a server handshake over `io`, failing with `TimedOut` after
     /// the handshake timeout.
-    public async func accept<S: Reader + Writer>(&self, io: S) -> Result<Stream<S>> {
+    public async func accept<S: Reader + Writer>(&self, io: S) raises Error -> Stream<S> {
         let conn = Connection.server(self)
-        match task.timeout(self.inner.handshakeTimeout, Stream.handshake(io, conn)).await {
-            Ok(r) => r
-            Err(_) => Err(Error.timedOut())
-        }
+        let handshake = task.timeout(self.inner.handshakeTimeout, Stream.handshake(io, conn)).await
+        try { handshake? } except { raise Error.timedOut() }?
     }
 
     /// `accept` for blocking streams. The handshake timeout isn't applied:
     /// set a read timeout on the socket instead.
-    public func acceptBlocking<S: BlockingReader + BlockingWriter>(&self, io: S) -> Result<Stream<S>> {
-        Stream.handshakeBlocking(io, Connection.server(self))
+    public func acceptBlocking<S: BlockingReader + BlockingWriter>(&self, io: S) raises Error -> Stream<S> {
+        Stream.handshakeBlocking(io, Connection.server(self))?
     }
 }
 
@@ -176,96 +156,77 @@ implement ServerConfig {
 // ----------------------------------------------------------------------
 
 implement<S: BlockingReader + BlockingWriter> Stream<S> {
-    internal func handshakeBlocking(inner: S, conn: Connection) -> Result<Stream<S>> {
+    internal func handshakeBlocking(inner: S, conn: Connection) raises Error -> Stream<S> {
         var s = Stream.new(inner, conn)
         loop {
             s.sendPendingBlocking()?
             if !s.conn.isHandshaking() {
                 break
             }
-            let n = match s.io.readBlocking(s.buf.asMutSlice()) {
-                Ok(n) => n
-                Err(e) => return Err(Error.fromIo(e))
-            }
+            let n = s.io.readBlocking(s.buf.asMutSlice())?
             if n == 0 {
-                return Err(Error.fromIo(io.Error.fromStatic(io.ErrorKind.UnexpectedEof, "connection closed during the TLS handshake")))
+                raise io.Error.fromStatic(io.ErrorKind.UnexpectedEof, "connection closed during the TLS handshake")
             }
-            if let Err(e) = s.conn.receive(&s.buf[0..n]) {
+            try { s.conn.receive(&s.buf[0..n])? } except e {
                 let _ = s.sendPendingBlocking()
-                return Err(e)
+                raise e
             }
         }
-        Ok(s)
+        s
     }
 
-    func sendPendingBlocking(&mut self) -> Result<()> {
+    func sendPendingBlocking(&mut self) raises Error {
         if self.conn.hasOutput() {
             let out = self.conn.takeOutput()
-            if let Err(e) = self.io.writeAllBlocking(out.asSlice()) {
-                return Err(Error.fromIo(e))
-            }
-            if let Err(e) = self.io.flushBlocking() {
-                return Err(Error.fromIo(e))
-            }
+            self.io.writeAllBlocking(out.asSlice())?
+            self.io.flushBlocking()?
         }
-        Ok(())
     }
 
     /// Sends `close_notify`. The underlying stream stays open.
-    public func closeBlocking(&mut self) -> io.Result<()> {
+    public func closeBlocking(&mut self) raises io.Error {
         self.conn.close()
-        match self.sendPendingBlocking() {
-            Ok(()) => Ok(())
-            Err(e) => Err(e.toIo())
-        }
+        self.sendPendingBlocking()?
     }
 }
 
 implement<S: BlockingReader + BlockingWriter> BlockingReader for Stream<S> {
-    func readBlocking(&mut self, buf: &mut [uint8]) -> io.Result<uint> {
+    func readBlocking(&mut self, buf: &mut [uint8]) raises io.Error -> uint {
         loop {
             if self.conn.hasPlaintext() {
-                return Ok(self.conn.readPlaintext(buf))
+                return self.conn.readPlaintext(buf)
             }
             if self.conn.isPeerClosed() || buf.len() == 0 {
-                return Ok(0)
+                return 0
             }
             let n = self.io.readBlocking(self.buf.asMutSlice())?
             if n == 0 {
-                return Err(Error.closedWithoutNotify().toIo())
+                raise Error.closedWithoutNotify()
             }
             let received = self.conn.receive(&self.buf[0..n])
-            if let Err(e) = self.sendPendingBlocking() {
-                return Err(e.toIo())
-            }
-            if let Err(e) = received {
-                return Err(e.toIo())
-            }
+            self.sendPendingBlocking()?
+            received?
         }
     }
 }
 
 implement<S: BlockingReader + BlockingWriter> BlockingWriter for Stream<S> {
-    func writeBlocking(&mut self, buf: &[uint8]) -> io.Result<uint> {
+    func writeBlocking(&mut self, buf: &[uint8]) raises io.Error -> uint {
         if buf.isEmpty() {
-            return Ok(0)
+            return 0
         }
-        if let Err(e) = self.conn.writePlaintext(buf) {
-            return Err(e.toIo())
-        }
-        if let Err(e) = self.sendPendingBlocking() {
-            return Err(e.toIo())
-        }
-        Ok(buf.len())
+        self.conn.writePlaintext(buf)?
+        self.sendPendingBlocking()?
+        buf.len()
     }
 
-    func flushBlocking(&mut self) -> io.Result<()> {
-        self.io.flushBlocking()
+    func flushBlocking(&mut self) raises io.Error {
+        self.io.flushBlocking()?
     }
 }
 
 implement<S> Debug for Stream<S> {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
-        Debug.fmt(&self.conn, f)
+    func fmt(&self, f: &mut Formatter) raises FmtError {
+        Debug.fmt(&self.conn, f)?
     }
 }

@@ -100,7 +100,7 @@ implement ClientHello {
         out
     }
 
-    internal func parse(body: &[uint8]) -> Result<ClientHello> {
+    internal func parse(body: &[uint8]) raises Error -> ClientHello {
         var d = Dec.new(body)
         let _legacyVersion = d.u16()?
         var random: [uint8; 32] = [0; 32]
@@ -112,7 +112,7 @@ implement ClientHello {
         }
         let sessionId = d.vec8()?
         if sessionId.len() > 32 {
-            return Err(Error.decode("tls: session id too long"))
+            raise Error.decode("tls: session id too long")
         }
         var suites: Vec<uint16> = Vec.new()
         var sd = Dec.new(d.vec16()?)
@@ -121,7 +121,7 @@ implement ClientHello {
         }
         let compression = d.vec8()?
         if compression.len() != 1 || compression[0] != 0 {
-            return Err(Error.illegal("tls: compression offered"))
+            raise Error.illegal("tls: compression offered")
         }
         var hello = ClientHello {
             random,
@@ -137,7 +137,7 @@ implement ClientHello {
             hasEarlyData: false,
         }
         if d.isEmpty() {
-            return Ok(hello)
+            return hello
         }
         var ed = Dec.new(d.vec16()?)
         d.expectEnd()?
@@ -147,7 +147,7 @@ implement ClientHello {
             let data = ed.vec16()?
             for s in seen.iter() {
                 if *s == kind {
-                    return Err(Error.illegal("tls: duplicate extension"))
+                    raise Error.illegal("tls: duplicate extension")
                 }
             }
             seen.push(kind)
@@ -158,10 +158,10 @@ implement ClientHello {
                     let nameType = list.u8()?
                     let name = list.vec16()?
                     if nameType == 0 {
-                        match str.fromUtf8(name) {
-                            Ok(s) => hello.serverName = Some(s.toAsciiLowercase())
-                            Err(_) => return Err(Error.decode("tls: server name isn't UTF-8"))
+                        let text = try { str.fromUtf8(name)? } except {
+                            raise Error.decode("tls: server name isn't UTF-8")
                         }
+                        hello.serverName = Some(text.toAsciiLowercase())
                     }
                 }
             } else if kind == EXT_SUPPORTED_GROUPS {
@@ -179,7 +179,7 @@ implement ClientHello {
                 while !list.isEmpty() {
                     let p = list.vec8()?
                     if p.len() == 0 {
-                        return Err(Error.decode("tls: empty ALPN protocol"))
+                        raise Error.decode("tls: empty ALPN protocol")
                     }
                     hello.alpn.push(toVec(p))
                 }
@@ -203,11 +203,11 @@ implement ClientHello {
                 // Must be last; resumption isn't offered by this server, so
                 // the PSK is ignored and a full handshake follows.
                 if !ed.isEmpty() {
-                    return Err(Error.illegal("tls: pre_shared_key isn't the last extension"))
+                    raise Error.illegal("tls: pre_shared_key isn't the last extension")
                 }
             }
         }
-        Ok(hello)
+        hello
     }
 }
 
@@ -225,7 +225,7 @@ internal struct ServerHello {
 implement ServerHello {
     internal func isRetry(&self) -> bool { bytesEqual(&self.random, &HRR_RANDOM) }
 
-    internal func parse(body: &[uint8]) -> Result<ServerHello> {
+    internal func parse(body: &[uint8]) raises Error -> ServerHello {
         var d = Dec.new(body)
         let _legacyVersion = d.u16()?
         var random: [uint8; 32] = [0; 32]
@@ -238,11 +238,11 @@ implement ServerHello {
         let sessionIdEcho = toVec(d.vec8()?)
         let suite = d.u16()?
         if d.u8()? != 0 {
-            return Err(Error.illegal("tls: server chose compression"))
+            raise Error.illegal("tls: server chose compression")
         }
         var sh = ServerHello { random, sessionIdEcho, suite, version: None, keyShare: None, selectedGroup: None, cookie: None }
         if d.isEmpty() {
-            return Ok(sh)
+            return sh
         }
         let retry = sh.isRetry()
         var ed = Dec.new(d.vec16()?)
@@ -264,12 +264,12 @@ implement ServerHello {
             } else if kind == EXT_COOKIE && retry {
                 sh.cookie = Some(toVec(x.vec16()?))
             } else if kind == EXT_PRE_SHARED_KEY {
-                return Err(Error.new(ErrorKind.Unsupported, ALERT_UNSUPPORTED_EXTENSION, "tls: server selected a PSK that wasn't offered"))
+                raise Error.new(ErrorKind.Unsupported, ALERT_UNSUPPORTED_EXTENSION, "tls: server selected a PSK that wasn't offered")
             } else {
-                return Err(Error.new(ErrorKind.Unsupported, ALERT_UNSUPPORTED_EXTENSION, "tls: server sent an extension that wasn't offered"))
+                raise Error.new(ErrorKind.Unsupported, ALERT_UNSUPPORTED_EXTENSION, "tls: server sent an extension that wasn't offered")
             }
         }
-        Ok(sh)
+        sh
     }
 }
 
@@ -309,7 +309,7 @@ internal func encodeCertificate(context: &[uint8], chain: &[x509.Certificate]) -
 }
 
 /// Parses a Certificate message body into its context and chain.
-internal func parseCertificate(body: &[uint8]) -> Result<(Vec<uint8>, Vec<x509.Certificate>)> {
+internal func parseCertificate(body: &[uint8]) raises Error -> (Vec<uint8>, Vec<x509.Certificate>) {
     var d = Dec.new(body)
     let context = toVec(d.vec8()?)
     var list = Dec.new(d.vec24()?)
@@ -318,12 +318,9 @@ internal func parseCertificate(body: &[uint8]) -> Result<(Vec<uint8>, Vec<x509.C
     while !list.isEmpty() {
         let der = list.vec24()?
         let _ext = list.vec16()?
-        match x509.Certificate.fromDer(der) {
-            Ok(c) => chain.push(c)
-            Err(e) => return Err(Error.badCertificate(e))
-        }
+        chain.push(x509.Certificate.fromDer(der)?)
     }
-    Ok((context, chain))
+    (context, chain)
 }
 
 /// The content a CertificateVerify signs.

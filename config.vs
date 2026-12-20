@@ -2,7 +2,7 @@
 
 package tls
 
-import { Debug, Formatter, Result as FmtResult } from "fmt"
+import { Debug, Formatter, Error as FmtError } from "fmt"
 import { Arc } from "sync"
 import { Duration, Timestamp } from "time"
 import fs from "fs"
@@ -35,19 +35,13 @@ implement RootStore {
     public func empty() -> RootStore { RootStore { certs: Arc.new(Vec.new()) } }
 
     /// Every certificate in a PEM text.
-    public func fromPem(pem: &string) -> Result<RootStore> {
-        match x509.Certificate.parsePem(pem) {
-            Ok(certs) => Ok(RootStore { certs: Arc.new(certs) })
-            Err(e) => Err(Error.badCertificate(e))
-        }
+    public func fromPem(pem: &string) raises Error -> RootStore {
+        RootStore { certs: Arc.new(x509.Certificate.parsePem(pem)?) }
     }
 
     /// Every certificate in a PEM file.
-    public func fromPemFile(path: &string) -> Result<RootStore> {
-        match fs.readTextBlocking(path) {
-            Ok(text) => RootStore.fromPem(&text)
-            Err(e) => Err(Error.fromIo(e))
-        }
+    public func fromPemFile(path: &string) raises Error -> RootStore {
+        RootStore.fromPem(&fs.readTextBlocking(path)?)?
     }
 
     /// This store plus `cert`.
@@ -64,8 +58,8 @@ implement RootStore {
 }
 
 implement Debug for RootStore {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
-        f.writeStr(format("RootStore({} roots)", self.certs.len()).asStr())
+    func fmt(&self, f: &mut Formatter) raises FmtError {
+        f.writeStr(format("RootStore({} roots)", self.certs.len()).asStr())?
     }
 }
 
@@ -83,44 +77,36 @@ struct IdentityInner {
 implement Identity {
     /// An identity from a chain (leaf first) and the leaf's key. Fails if
     /// the chain is empty or the key isn't the leaf's.
-    public func new(chain: Vec<x509.Certificate>, key: Box<dyn Signer>) -> Result<Identity> {
+    public func new(chain: Vec<x509.Certificate>, key: Box<dyn Signer>) raises Error -> Identity {
         if chain.isEmpty() {
-            return Err(Error.local("tls: identity has no certificates"))
+            raise Error.local("tls: identity has no certificates")
         }
         if !bytesEqual(key.publicKeyDer().asSlice(), chain[0].publicKeyDer()) {
-            return Err(Error.local("tls: private key doesn't match the certificate"))
+            raise Error.local("tls: private key doesn't match the certificate")
         }
-        Ok(Identity { inner: Arc.new(IdentityInner { chain, key }) })
+        Identity { inner: Arc.new(IdentityInner { chain, key }) }
     }
 
     /// An identity from PEM text: a certificate chain (leaf first) and a
     /// private key (`PRIVATE KEY`, `EC PRIVATE KEY` or `RSA PRIVATE KEY`).
     /// RSA keys sign with RSA-PSS.
-    public func fromPem(certificates: &string, key: &string) -> Result<Identity> {
-        let chain = match x509.Certificate.parsePem(certificates) {
-            Ok(c) => c
-            Err(e) => return Err(Error.badCertificate(e))
-        }
-        let k = match AnyPrivateKey.fromPem(key) {
-            Ok(k) => k
-            Err(_) => return Err(Error.local("tls: can't read the private key"))
+    public func fromPem(certificates: &string, key: &string) raises Error -> Identity {
+        let chain = x509.Certificate.parsePem(certificates)?
+        let k = try {
+            AnyPrivateKey.fromPem(key)?
+        } except {
+            raise Error.local("tls: can't read the private key")
         }
         let boxed: Box<dyn Signer> = Box.new(k)
-        Identity.new(chain, boxed)
+        Identity.new(chain, boxed)?
     }
 
     /// `fromPem` with the contents of two files, as certbot and most CAs
     /// write them (`fullchain.pem`, `privkey.pem`).
-    public func fromPemFiles(certificatesPath: &string, keyPath: &string) -> Result<Identity> {
-        let certs = match fs.readTextBlocking(certificatesPath) {
-            Ok(t) => t
-            Err(e) => return Err(Error.fromIo(e))
-        }
-        let key = match fs.readTextBlocking(keyPath) {
-            Ok(t) => t
-            Err(e) => return Err(Error.fromIo(e))
-        }
-        Identity.fromPem(&certs, &key)
+    public func fromPemFiles(certificatesPath: &string, keyPath: &string) raises Error -> Identity {
+        let certs = fs.readTextBlocking(certificatesPath)?
+        let key = fs.readTextBlocking(keyPath)?
+        Identity.fromPem(&certs, &key)?
     }
 
     /// The chain, leaf first.
@@ -130,8 +116,8 @@ implement Identity {
 }
 
 implement Debug for Identity {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
-        f.writeStr(format("Identity({})", self.inner.chain[0].subject()).asStr())
+    func fmt(&self, f: &mut Formatter) raises FmtError {
+        f.writeStr(format("Identity({})", self.inner.chain[0].subject()).asStr())?
     }
 }
 
@@ -183,7 +169,7 @@ implement CertificateResolver for CertificateSet {
 public trait ServerVerifier: Send + Sync {
     /// Checks `chain` (leaf first, as the server sent it) for `serverName`
     /// at `now` (seconds since the Unix epoch).
-    func verify(&self, chain: &[x509.Certificate], serverName: &string, now: int64) -> x509.Result<()>
+    func verify(&self, chain: &[x509.Certificate], serverName: &string, now: int64) raises x509.Error
 }
 
 /// The default verifier: a chain to one of `roots`, valid now, for the
@@ -193,12 +179,9 @@ internal struct RootVerifier {
 }
 
 implement ServerVerifier for RootVerifier {
-    func verify(&self, chain: &[x509.Certificate], serverName: &string, now: int64) -> x509.Result<()> {
+    func verify(&self, chain: &[x509.Certificate], serverName: &string, now: int64) raises x509.Error {
         let options = x509.VerifyOptions.new(now).withName(serverName).withPurpose(x509.Purpose.ServerAuth)
-        match x509.verifyChain(&chain[0], &chain[1..], self.roots.certificates(), &options) {
-            Ok(_) => Ok(())
-            Err(e) => Err(e)
-        }
+        let _ = x509.verifyChain(&chain[0], &chain[1..], self.roots.certificates(), &options)?
     }
 }
 
@@ -341,16 +324,16 @@ implement ClientConfig {
         ClientConfig { inner: Arc.new(i) }
     }
 
-    internal func verify(&self, chain: &[x509.Certificate], serverName: &string) -> x509.Result<()> {
+    internal func verify(&self, chain: &[x509.Certificate], serverName: &string) raises x509.Error {
         let now = Timestamp.now().asSecs()
         match &self.inner.verifier {
-            Some(v) => v.verify(chain, serverName, now)
+            Some(v) => v.verify(chain, serverName, now)?
             None => {
                 let roots = match &self.inner.roots {
                     Some(r) => r.clone()
                     None => RootStore.system()
                 }
-                RootVerifier { roots }.verify(chain, serverName, now)
+                RootVerifier { roots }.verify(chain, serverName, now)?
             }
         }
     }
@@ -498,13 +481,13 @@ implement ConnectionInfo {
 }
 
 implement Debug for ConnectionInfo {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
+    func fmt(&self, f: &mut Formatter) raises FmtError {
         f.debugStruct("ConnectionInfo")
             .field("version", &self.version)
             .field("suite", &self.suite)
             .field("group", &self.group)
             .field("alpn", &self.alpn)
             .field("serverName", &self.serverName)
-            .finish()
+            .finish()?
     }
 }

@@ -2,7 +2,8 @@
 
 package tls
 
-import { Debug, Display, Formatter, Result as FmtResult } from "fmt"
+import { Debug, Display, Formatter, Error as FmtError } from "fmt"
+import crypto from "crypto"
 import { P256, P384, X25519MlKem768 } from "crypto"
 import ecdh from "crypto/ecdh"
 import hybrid from "crypto/hybrid"
@@ -55,7 +56,7 @@ implement Group {
 }
 
 implement Display for Group {
-    func fmt(&self, f: &mut Formatter) -> FmtResult { f.writeStr(self.name()) }
+    func fmt(&self, f: &mut Formatter) raises FmtError { f.writeStr(self.name())? }
 }
 
 /// The groups in default preference order.
@@ -99,67 +100,47 @@ implement KeySharePrivate {
     }
 
     /// The shared secret from the server's key share.
-    internal func complete(&self, serverShare: &[uint8]) -> Result<Vec<uint8>> {
-        let bad = Error.illegal("tls: invalid server key share")
-        match self {
-            KeySharePrivate.Hybrid(k) => match k.decapsulate(serverShare) {
-                Ok(ss) => Ok(toVec(ss.exposeSecret()))
-                Err(_) => Err(bad)
-            }
-            KeySharePrivate.X(k) => {
-                let peer = match x25519.PublicKey.fromBytes(serverShare) {
-                    Ok(p) => p
-                    Err(_) => return Err(bad)
+    internal func complete(&self, serverShare: &[uint8]) raises Error -> Vec<uint8> {
+        try raises crypto.Error {
+            match self {
+                KeySharePrivate.Hybrid(k) => toVec(k.decapsulate(serverShare)?.exposeSecret())
+                KeySharePrivate.X(k) => {
+                    let peer = x25519.PublicKey.fromBytes(serverShare)?
+                    toVec(k.sharedSecret(&peer)?.exposeSecret())
                 }
-                match k.sharedSecret(&peer) {
-                    Ok(ss) => Ok(toVec(ss.exposeSecret()))
-                    Err(_) => Err(bad)
+                KeySharePrivate.P256(k) => {
+                    let peer = ecdh.PublicKey<P256>.fromBytes(serverShare)?
+                    toVec(k.sharedSecret(&peer)?.exposeSecret())
                 }
-            }
-            KeySharePrivate.P256(k) => {
-                let peer = match ecdh.PublicKey<P256>.fromBytes(serverShare) {
-                    Ok(p) => p
-                    Err(_) => return Err(bad)
-                }
-                match k.sharedSecret(&peer) {
-                    Ok(ss) => Ok(toVec(ss.exposeSecret()))
-                    Err(_) => Err(bad)
+                KeySharePrivate.P384(k) => {
+                    let peer = ecdh.PublicKey<P384>.fromBytes(serverShare)?
+                    toVec(k.sharedSecret(&peer)?.exposeSecret())
                 }
             }
-            KeySharePrivate.P384(k) => {
-                let peer = match ecdh.PublicKey<P384>.fromBytes(serverShare) {
-                    Ok(p) => p
-                    Err(_) => return Err(bad)
-                }
-                match k.sharedSecret(&peer) {
-                    Ok(ss) => Ok(toVec(ss.exposeSecret()))
-                    Err(_) => Err(bad)
-                }
-            }
+        } except {
+            raise Error.illegal("tls: invalid server key share")
         }
     }
 }
 
 /// The server's side: answers the client's key share, returning the
 /// server's key share and the shared secret.
-internal func serverKeyExchange(group: Group, clientShare: &[uint8]) -> Result<(Vec<uint8>, Vec<uint8>)> {
+internal func serverKeyExchange(group: Group, clientShare: &[uint8]) raises Error -> (Vec<uint8>, Vec<uint8>) {
     let bad = Error.illegal("tls: invalid client key share")
     match group {
         Group.X25519MlKem768 => {
-            let publicBytes = match hybrid.PublicKey<X25519MlKem768>.fromBytes(clientShare) {
-                Ok(p) => p
-                Err(_) => return Err(bad)
+            let publicBytes = try {
+                hybrid.PublicKey<X25519MlKem768>.fromBytes(clientShare)?
+            } except {
+                raise bad
             }
             let (ss, ct) = publicBytes.encapsulate()
-            Ok((ct, toVec(ss.exposeSecret())))
+            (ct, toVec(ss.exposeSecret()))
         }
         _ => {
             let (k, publicBytes) = KeySharePrivate.generate(group)
-            let shared = match k.complete(clientShare) {
-                Ok(s) => s
-                Err(_) => return Err(bad)
-            }
-            Ok((publicBytes, shared))
+            let shared = try { k.complete(clientShare)? } except { raise bad }
+            (publicBytes, shared)
         }
     }
 }

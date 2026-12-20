@@ -15,7 +15,7 @@ func text(bytes: &[uint8]) -> string {
 }
 
 /// Moves bytes between two connections until neither has anything to say.
-func pump(client: &mut Connection, server: &mut Connection) -> tls.Result<()> {
+func pump(client: &mut Connection, server: &mut Connection) raises tls.Error {
     var rounds = 0
     loop {
         rounds += 1
@@ -23,7 +23,7 @@ func pump(client: &mut Connection, server: &mut Connection) -> tls.Result<()> {
         let toServer = client.takeOutput()
         let toClient = server.takeOutput()
         if toServer.isEmpty() && toClient.isEmpty() {
-            return Ok(())
+            return
         }
         if !toServer.isEmpty() {
             server.receive(toServer.asSlice())?

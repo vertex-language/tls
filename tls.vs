@@ -21,49 +21,41 @@ import io from "io"
 import { HostPort, Host, TcpListener, TcpStream } from "net"
 
 /// Connects to `addr` (`host:port`) with the default settings.
-public async func connect(addr: &string) -> Result<Stream<TcpStream>> {
-    connectWith(addr, ClientConfig.new()).await
+public async func connect(addr: &string) raises Error -> Stream<TcpStream> {
+    connectWith(addr, ClientConfig.new()).await?
 }
 
 /// Connects to `addr` (`host:port`) with `config`. The host is the name
 /// checked against the server's certificate and sent as SNI.
-public async func connectWith(addr: &string, config: ClientConfig) -> Result<Stream<TcpStream>> {
+public async func connectWith(addr: &string, config: ClientConfig) raises Error -> Stream<TcpStream> {
     let hp = parseAddress(addr)?
-    let tcp = match TcpStream.connect(hp.clone()).await {
-        Ok(s) => s
-        Err(e) => return Err(Error.fromIo(e))
-    }
+    let tcp = TcpStream.connect(hp.clone()).await?
     let name = format("{}", hp.host())
-    config.connect(name.asStr(), tcp).await
+    config.connect(name.asStr(), tcp).await?
 }
 
 /// `connect` for blocking code.
-public func connectBlocking(addr: &string) -> Result<Stream<TcpStream>> {
-    connectWithBlocking(addr, ClientConfig.new())
+public func connectBlocking(addr: &string) raises Error -> Stream<TcpStream> {
+    connectWithBlocking(addr, ClientConfig.new())?
 }
 
 /// `connectWith` for blocking code.
-public func connectWithBlocking(addr: &string, config: ClientConfig) -> Result<Stream<TcpStream>> {
+public func connectWithBlocking(addr: &string, config: ClientConfig) raises Error -> Stream<TcpStream> {
     let hp = parseAddress(addr)?
-    let tcp = match TcpStream.connectBlocking(hp.clone()) {
-        Ok(s) => s
-        Err(e) => return Err(Error.fromIo(e))
-    }
+    let tcp = TcpStream.connectBlocking(hp.clone())?
     let name = format("{}", hp.host())
-    config.connectBlocking(name.asStr(), tcp)
+    config.connectBlocking(name.asStr(), tcp)?
 }
 
 /// Listens on `addr` and accepts TLS connections with `config`.
-public async func listen(addr: &string, config: ServerConfig) -> Result<Listener<TcpListener>> {
-    match TcpListener.bind(addr).await {
-        Ok(l) => Ok(Listener.new(l, config))
-        Err(e) => Err(Error.fromIo(e))
-    }
+public async func listen(addr: &string, config: ServerConfig) raises Error -> Listener<TcpListener> {
+    Listener.new(TcpListener.bind(addr).await?, config)
 }
 
-func parseAddress(addr: &string) -> Result<HostPort> {
-    match addr.parse<HostPort>() {
-        Ok(hp) => Ok(hp)
-        Err(_) => Err(Error.local("tls: address must be host:port"))
+func parseAddress(addr: &string) raises Error -> HostPort {
+    try {
+        addr.parse<HostPort>()?
+    } except {
+        raise Error.local("tls: address must be host:port")
     }
 }
