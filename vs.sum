@@ -4,7 +4,7 @@ version = 2
 packages {
     ["crypto"] {
         version = "0.1.0"
-        source = "gh:vertex-language/crypto#077715f4cb958598528d4c165ef7814671728345"
-        checksum = "sha256:4ad7bc3d8c3baa8078e06945a359d6f25f3400c6cf986db7572f9456b1ede7c3"
+        source = "gh:vertex-language/crypto#3cf43d8f5cba465737369ff41cdc5fbd1a17fb87"
+        checksum = "sha256:b6a36df69d7b83853dca20585d8568a0ad01c6dc439f2c59ebfc1c8c14f85a12"
     }
 }
