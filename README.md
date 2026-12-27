@@ -28,7 +28,7 @@ vertex add tls
 import tls from "tls"
 import { Reader, Writer } from "io"
 
-async func main() raises tls.Error {
+async func main() -> error {
     var stream = tls.connect("example.com:443").await?
     println("{} with {}", stream.info().cipherSuite(), stream.info().group())
     stream.writeAll(b"GET / HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n\r\n").await?
@@ -52,7 +52,7 @@ import tls from "tls"
 import { TcpListener } from "net"
 import task from "task"
 
-async func runServer() raises tls.Error {
+async func runServer() -> error {
     let identity = tls.Identity.fromPemFiles("fullchain.pem", "privkey.pem")?
     let config = tls.ServerConfig.new(identity)
         .withAlpn(&["myproto/1"])

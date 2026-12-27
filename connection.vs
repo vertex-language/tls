@@ -89,11 +89,11 @@ implement Connection {
     /// A client connection to `serverName`, a DNS name (sent as SNI and
     /// checked against the certificate) or an IP address literal. The
     /// ClientHello is ready in `takeOutput` straight away.
-    public func client(config: &ClientConfig, serverName: &string) raises Error -> Connection {
+    public func client(config: &ClientConfig, serverName: &string) -> (Connection, error<Error>) {
         var c = Connection.blank(Role.Client(config.clone()), State.ClientWaitServerHello)
         let name = if serverName.endsWith(".") { string.from(&serverName[0..serverName.len() - 1]) } else { string.from(serverName) }
         if name.isEmpty() {
-            raise Error.local("tls: empty server name")
+            return (nil, Error.local("tls: empty server name"))
         }
         c.serverName = Some(name.toAsciiLowercase())
         random.fill(&mut c.clientRandom)
@@ -102,7 +102,7 @@ implement Connection {
         c.sessionId = toVec(&sid)
         let groups = config.inner.groups.clone()
         if groups.isEmpty() || config.inner.suites.isEmpty() {
-            raise Error.local("tls: no groups or cipher suites configured")
+            return (nil, Error.local("tls: no groups or cipher suites configured"))
         }
         c.shares = KeySharePrivate.clientShares(groups.asSlice())
         let hello = c.buildClientHello(None)
@@ -218,15 +218,15 @@ implement Connection {
     }
 
     /// Encrypts `data` as application data for `takeOutput`.
-    public func writePlaintext(&mut self, data: &[uint8]) raises Error {
+    public func writePlaintext(&mut self, data: &[uint8]) -> error<Error> {
         if let Some(e) = &self.error {
-            raise e.clone()
+            return e.clone()
         }
         if self.state != State.Connected {
-            raise Error.local("tls: handshake not finished")
+            return Error.local("tls: handshake not finished")
         }
         if self.closeSent {
-            raise Error.local("tls: connection already closed")
+            return Error.local("tls: connection already closed")
         }
         self.writeEncrypted(CONTENT_APPLICATION_DATA, data)
     }
@@ -240,14 +240,15 @@ implement Connection {
     }
 
     /// Takes bytes from the peer and processes every complete record.
-    public func receive(&mut self, data: &[uint8]) raises Error {
+    public func receive(&mut self, data: &[uint8]) -> error<Error> {
         if let Some(e) = &self.error {
-            raise e.clone()
+            return e.clone()
         }
         self.incoming.extendFromSlice(data)
-        try { self.processRecords()? } except e {
-            self.fail(e.clone())
-            raise e
+        let err = self.processRecords()
+        if err != nil {
+            self.fail(err.clone())
+            return err
         }
     }
 
@@ -266,7 +267,7 @@ implement Connection {
     // Records
     // ------------------------------------------------------------------
 
-    func processRecords(&mut self) raises Error {
+    func processRecords(&mut self) -> error<Error> {
         // Records are decrypted in place, so work on the buffer outside
         // `self`; on an error the connection has failed anyway.
         var incoming = mem.replace(&mut self.incoming, Vec.new())
@@ -278,10 +279,10 @@ implement Connection {
             let contentType = incoming[pos]
             let length = ((incoming[pos + 3] as uint) << 8) | (incoming[pos + 4] as uint)
             if incoming[pos + 1] != 0x03 {
-                raise Error.decode("tls: not a TLS record")
+                return Error.decode("tls: not a TLS record")
             }
             if length > MAX_PLAINTEXT + 256 {
-                raise Error.new(ErrorKind.Decode, ALERT_RECORD_OVERFLOW, "tls: record too large")
+                return Error.new(ErrorKind.Decode, ALERT_RECORD_OVERFLOW, "tls: record too large")
             }
             if incoming.len() - pos < 5 + length {
                 break
@@ -304,27 +305,27 @@ implement Connection {
         self.incoming = incoming
     }
 
-    func processRecord(&mut self, contentType: uint8, header: &[uint8], body: &mut [uint8]) raises Error {
+    func processRecord(&mut self, contentType: uint8, header: &[uint8], body: &mut [uint8]) -> error<Error> {
         if contentType == CONTENT_CHANGE_CIPHER_SPEC {
             // Middlebox compatibility: a lone 0x01 during the handshake.
             if self.isHandshaking() && body.len() == 1 && body[0] == 1 {
                 return
             }
-            raise Error.unexpected("tls: unexpected change_cipher_spec")
+            return Error.unexpected("tls: unexpected change_cipher_spec")
         }
         let (realType, payloadLen) = match &mut self.readCipher {
             Some(cipher) => {
                 if contentType != CONTENT_APPLICATION_DATA {
-                    raise Error.unexpected("tls: unencrypted record after keys changed")
+                    return Error.unexpected("tls: unencrypted record after keys changed")
                 }
                 cipher.decryptInPlace(header, body)?
             }
             None => {
                 if contentType == CONTENT_APPLICATION_DATA {
-                    raise Error.unexpected("tls: application data before the handshake")
+                    return Error.unexpected("tls: application data before the handshake")
                 }
                 if body.len() > MAX_PLAINTEXT {
-                    raise Error.new(ErrorKind.Decode, ALERT_RECORD_OVERFLOW, "tls: record too large")
+                    return Error.new(ErrorKind.Decode, ALERT_RECORD_OVERFLOW, "tls: record too large")
                 }
                 (contentType, body.len())
             }
@@ -332,7 +333,7 @@ implement Connection {
         let payload = &body[0..payloadLen]
         if realType == CONTENT_ALERT {
             if payload.len() != 2 {
-                raise Error.decode("tls: malformed alert")
+                return Error.decode("tls: malformed alert")
             }
             let desc = payload[1]
             if desc == ALERT_CLOSE_NOTIFY {
@@ -346,36 +347,37 @@ implement Connection {
             self.state = State.Failed
             self.error = Some(e.clone())
             self.closeSent = true
-            raise e
+            return e
         }
         if realType == CONTENT_HANDSHAKE {
             if payload.isEmpty() {
-                raise Error.unexpected("tls: empty handshake record")
+                return Error.unexpected("tls: empty handshake record")
             }
             self.hsBuf.extendFromSlice(payload)
-            return self.processHandshake()?
+            self.processHandshake()?
+            return
         }
         if realType == CONTENT_APPLICATION_DATA {
             if self.state != State.Connected {
-                raise Error.unexpected("tls: application data before the handshake finished")
+                return Error.unexpected("tls: application data before the handshake finished")
             }
             if !self.hsBuf.isEmpty() {
-                raise Error.unexpected("tls: application data inside a handshake message")
+                return Error.unexpected("tls: application data inside a handshake message")
             }
             self.plaintext.extendFromSlice(payload)
             return
         }
-        raise Error.unexpected("tls: unknown record type")
+        return Error.unexpected("tls: unknown record type")
     }
 
-    func processHandshake(&mut self) raises Error {
+    func processHandshake(&mut self) -> error<Error> {
         loop {
             if self.hsBuf.len() < 4 {
                 return
             }
             let length = ((self.hsBuf[1] as uint) << 16) | ((self.hsBuf[2] as uint) << 8) | (self.hsBuf[3] as uint)
             if length > MAX_HANDSHAKE_MESSAGE {
-                raise Error.decode("tls: handshake message too large")
+                return Error.decode("tls: handshake message too large")
             }
             if self.hsBuf.len() < 4 + length {
                 return
@@ -386,7 +388,7 @@ implement Connection {
             self.keyChanged = false
             self.handleMessage(raw.asSlice())?
             if self.keyChanged && !self.hsBuf.isEmpty() {
-                raise Error.unexpected("tls: handshake message spans a key change")
+                return Error.unexpected("tls: handshake message spans a key change")
             }
             if self.state == State.Failed {
                 return
@@ -394,7 +396,7 @@ implement Connection {
         }
     }
 
-    func handleMessage(&mut self, raw: &[uint8]) raises Error {
+    func handleMessage(&mut self, raw: &[uint8]) -> error<Error> {
         let kind = raw[0]
         let body = &raw[4..raw.len()]
         match self.state {
@@ -449,24 +451,24 @@ implement Connection {
         }
     }
 
-    func expect(&self, kind: uint8, want: uint8) raises Error {
+    func expect(&self, kind: uint8, want: uint8) -> error<Error> {
         if kind != want {
-            raise Error.unexpected("tls: unexpected handshake message")
+            return Error.unexpected("tls: unexpected handshake message")
         }
     }
 
-    func postHandshake(&mut self, kind: uint8, body: &[uint8]) raises Error {
+    func postHandshake(&mut self, kind: uint8, body: &[uint8]) -> error<Error> {
         if kind == HS_NEW_SESSION_TICKET && self.isClient() {
             // Resumption isn't offered yet: tickets are read and dropped.
             return
         }
         if kind == HS_KEY_UPDATE {
             if body.len() != 1 || body[0] > 1 {
-                raise Error.decode("tls: malformed KeyUpdate")
+                return Error.decode("tls: malformed KeyUpdate")
             }
             let next = match &self.readCipher {
                 Some(c) => c.next()
-                None => raise Error.local("tls: no read keys")
+                None => return Error.local("tls: no read keys")
             }
             self.readCipher = Some(next)
             self.keyChanged = true
@@ -475,13 +477,13 @@ implement Connection {
                 self.writeHandshake(msg.asSlice())
                 let nextWrite = match &self.writeCipher {
                     Some(c) => c.next()
-                    None => raise Error.local("tls: no write keys")
+                    None => return Error.local("tls: no write keys")
                 }
                 self.writeCipher = Some(nextWrite)
             }
             return
         }
-        raise Error.unexpected("tls: unexpected post-handshake message")
+        return Error.unexpected("tls: unexpected post-handshake message")
     }
 
     // ------------------------------------------------------------------
@@ -586,7 +588,7 @@ implement Connection {
         }
     }
 
-    func checkCertificateVerify(&mut self, raw: &[uint8], body: &[uint8], fromServer: bool) raises Error {
+    func checkCertificateVerify(&mut self, raw: &[uint8], body: &[uint8], fromServer: bool) -> error<Error> {
         var d = Dec.new(body)
         let scheme = d.u16()?
         let signature = d.vec16()?
@@ -598,25 +600,24 @@ implement Connection {
             }
         }
         if !offered || !schemeAllowedInHandshake(scheme) {
-            raise Error.illegal("tls: peer signed with a scheme that wasn't offered")
+            return Error.illegal("tls: peer signed with a scheme that wasn't offered")
         }
         let alg = SignatureAlgorithm.fromTlsCode(scheme).unwrap()
         let content = certificateVerifyContent(fromServer, self.transcriptHash().asSlice())
         let key = self.peerChain[0].publicKey()?.clone()
         if key.verify(alg, content.asSlice(), signature).isErr() {
-            raise Error.new(ErrorKind.HandshakeFailed, ALERT_DECRYPT_ERROR, "tls: CertificateVerify signature doesn't verify")
+            return Error.new(ErrorKind.HandshakeFailed, ALERT_DECRYPT_ERROR, "tls: CertificateVerify signature doesn't verify")
         }
         self.transcript.extendFromSlice(raw)
     }
 
     /// Signs a CertificateVerify over the transcript so far.
-    func certificateVerifyMessage(&self, identity: &Identity, fromServer: bool) raises Error -> Vec<uint8> {
+    func certificateVerifyMessage(&self, identity: &Identity, fromServer: bool) -> (Vec<uint8>, error<Error>) {
         let signer = identity.signer()
         let content = certificateVerifyContent(fromServer, self.transcriptHash().asSlice())
-        let signature = try {
-            signer.sign(content.asSlice())?
-        } except {
-            raise Error.local("tls: signing CertificateVerify failed")
+        let (signature, err) = signer.sign(content.asSlice())
+        if err != nil {
+            return (nil, Error.local("tls: signing CertificateVerify failed"))
         }
         var body: Vec<uint8> = Vec.new()
         putU16(&mut body, signer.algorithm().tlsCode())
@@ -642,7 +643,7 @@ implement Connection {
 }
 
 implement Debug for Connection {
-    func fmt(&self, f: &mut Formatter) raises FmtError {
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> {
         f.debugStruct("Connection")
             .field("client", &self.isClient())
             .field("state", &self.state)

@@ -64,7 +64,7 @@ implement CipherSuite {
 }
 
 implement Display for CipherSuite {
-    func fmt(&self, f: &mut Formatter) raises FmtError { f.writeStr(self.name())? }
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> { f.writeStr(self.name())? }
 }
 
 /// The suites in default preference order.
@@ -306,13 +306,13 @@ implement RecordCipher {
     /// Opens a record in place: `body` is its ciphertext and tag, `header`
     /// its 5 bytes. Returns the real content type and how many bytes at the
     /// start of `body` are now plaintext.
-    internal func decryptInPlace(&mut self, header: &[uint8], body: &mut [uint8]) raises Error -> (uint8, uint) {
+    internal func decryptInPlace(&mut self, header: &[uint8], body: &mut [uint8]) -> (uint8, uint, error<Error>) {
         if body.len() > MAX_PLAINTEXT + 256 {
-            raise Error.new(ErrorKind.Decode, ALERT_RECORD_OVERFLOW, "tls: record too large")
+            return (nil, nil, Error.new(ErrorKind.Decode, ALERT_RECORD_OVERFLOW, "tls: record too large"))
         }
         let opened = match self.aead.openInPlace(&self.nonce(), header, body) {
             Some(n) => n
-            None => raise Error.new(ErrorKind.Decode, ALERT_BAD_RECORD_MAC, "tls: record failed to decrypt")
+            None => return (nil, nil, Error.new(ErrorKind.Decode, ALERT_BAD_RECORD_MAC, "tls: record failed to decrypt"))
         }
         self.seq += 1
         // Strip zero padding; the last non-zero byte is the content type.
@@ -321,23 +321,23 @@ implement RecordCipher {
             end -= 1
         }
         if end == 0 {
-            raise Error.unexpected("tls: record has no content type")
+            return (nil, nil, Error.unexpected("tls: record has no content type"))
         }
         if end - 1 > MAX_PLAINTEXT {
-            raise Error.new(ErrorKind.Decode, ALERT_RECORD_OVERFLOW, "tls: record too large")
+            return (nil, nil, Error.new(ErrorKind.Decode, ALERT_RECORD_OVERFLOW, "tls: record too large"))
         }
         (body[end - 1], end - 1)
     }
 
     /// Opens a record (`header` is its 5 bytes), returning the real content
     /// type and plaintext.
-    internal func decrypt(&mut self, header: &[uint8], body: &[uint8]) raises Error -> (uint8, Vec<uint8>) {
+    internal func decrypt(&mut self, header: &[uint8], body: &[uint8]) -> (uint8, Vec<uint8>, error<Error>) {
         if body.len() > MAX_PLAINTEXT + 256 {
-            raise Error.new(ErrorKind.Decode, ALERT_RECORD_OVERFLOW, "tls: record too large")
+            return (nil, nil, Error.new(ErrorKind.Decode, ALERT_RECORD_OVERFLOW, "tls: record too large"))
         }
         let opened = match self.aead.open(&self.nonce(), body, header) {
             Some(p) => p
-            None => raise Error.new(ErrorKind.Decode, ALERT_BAD_RECORD_MAC, "tls: record failed to decrypt")
+            None => return (nil, nil, Error.new(ErrorKind.Decode, ALERT_BAD_RECORD_MAC, "tls: record failed to decrypt"))
         }
         self.seq += 1
         // Strip zero padding; the last non-zero byte is the content type.
@@ -346,11 +346,11 @@ implement RecordCipher {
             end -= 1
         }
         if end == 0 {
-            raise Error.unexpected("tls: record has no content type")
+            return (nil, nil, Error.unexpected("tls: record has no content type"))
         }
         let contentType = opened[end - 1]
         if end - 1 > MAX_PLAINTEXT {
-            raise Error.new(ErrorKind.Decode, ALERT_RECORD_OVERFLOW, "tls: record too large")
+            return (nil, nil, Error.new(ErrorKind.Decode, ALERT_RECORD_OVERFLOW, "tls: record too large"))
         }
         var plaintext = opened
         plaintext.truncate(end - 1)

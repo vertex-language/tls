@@ -65,57 +65,57 @@ implement<a> Dec<a> {
 
     internal func remaining(&self) -> uint { self.data.len() - self.pos }
 
-    internal func u8(&mut self) raises Error -> uint8 {
+    internal func u8(&mut self) -> (uint8, error<Error>) {
         if self.pos + 1 > self.data.len() {
-            raise Error.decode("tls: message too short")
+            return (nil, Error.decode("tls: message too short"))
         }
         let v = self.data[self.pos]
         self.pos += 1
         v
     }
 
-    internal func u16(&mut self) raises Error -> uint16 {
+    internal func u16(&mut self) -> (uint16, error<Error>) {
         let b = self.bytes(2)?
         ((b[0] as uint16) << 8) | (b[1] as uint16)
     }
 
-    internal func u24(&mut self) raises Error -> uint {
+    internal func u24(&mut self) -> (uint, error<Error>) {
         let b = self.bytes(3)?
         ((b[0] as uint) << 16) | ((b[1] as uint) << 8) | (b[2] as uint)
     }
 
-    internal func u32(&mut self) raises Error -> uint32 {
+    internal func u32(&mut self) -> (uint32, error<Error>) {
         let b = self.bytes(4)?
         ((b[0] as uint32) << 24) | ((b[1] as uint32) << 16) | ((b[2] as uint32) << 8) | (b[3] as uint32)
     }
 
-    internal func bytes(&mut self, n: uint) raises Error -> &a [uint8] {
+    internal func bytes(&mut self, n: uint) -> (&a [uint8], error<Error>) {
         if n > self.data.len() - self.pos {
-            raise Error.decode("tls: message too short")
+            return (nil, Error.decode("tls: message too short"))
         }
         let s = &self.data[self.pos..self.pos + n]
         self.pos += n
         s
     }
 
-    internal func vec8(&mut self) raises Error -> &a [uint8] {
+    internal func vec8(&mut self) -> (&a [uint8], error<Error>) {
         let n = self.u8()? as uint
         self.bytes(n)?
     }
 
-    internal func vec16(&mut self) raises Error -> &a [uint8] {
+    internal func vec16(&mut self) -> (&a [uint8], error<Error>) {
         let n = self.u16()? as uint
         self.bytes(n)?
     }
 
-    internal func vec24(&mut self) raises Error -> &a [uint8] {
+    internal func vec24(&mut self) -> (&a [uint8], error<Error>) {
         let n = self.u24()?
         self.bytes(n)?
     }
 
-    internal func expectEnd(&self) raises Error {
+    internal func expectEnd(&self) -> error<Error> {
         if self.pos != self.data.len() {
-            raise Error.decode("tls: trailing bytes in message")
+            return Error.decode("tls: trailing bytes in message")
         }
     }
 }

@@ -151,7 +151,7 @@ implement Error {
 }
 
 implement Display for Error {
-    func fmt(&self, f: &mut Formatter) raises FmtError {
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> {
         match &self.io {
             Some(e) => {
                 f.writeStr("tls: ")?;
@@ -163,7 +163,7 @@ implement Display for Error {
 }
 
 implement Debug for Error {
-    func fmt(&self, f: &mut Formatter) raises FmtError {
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> {
         var d = f.debugStruct("Error")
         d.field("kind", &self.kind)
         d.field("message", &self.message)

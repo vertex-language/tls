@@ -76,22 +76,22 @@ implement Connection {
         handshakeMessage(HS_CLIENT_HELLO, body.asSlice())
     }
 
-    func clientServerHello(&mut self, raw: &[uint8], body: &[uint8]) raises Error {
+    func clientServerHello(&mut self, raw: &[uint8], body: &[uint8]) -> error<Error> {
         let config = self.clientConfig()
         let sh = ServerHello.parse(body)?
         if sh.version != Some(VERSION_TLS13) {
-            raise Error.new(ErrorKind.HandshakeFailed, ALERT_PROTOCOL_VERSION, "tls: server doesn't speak TLS 1.3")
+            return Error.new(ErrorKind.HandshakeFailed, ALERT_PROTOCOL_VERSION, "tls: server doesn't speak TLS 1.3")
         }
         let tail = &sh.random[24..32]
         if bytesEqual(tail, &DOWNGRADE_TLS12) || bytesEqual(tail, &DOWNGRADE_TLS11) {
-            raise Error.illegal("tls: downgrade detected")
+            return Error.illegal("tls: downgrade detected")
         }
         if !bytesEqual(sh.sessionIdEcho.asSlice(), self.sessionId.asSlice()) {
-            raise Error.illegal("tls: server didn't echo the session id")
+            return Error.illegal("tls: server didn't echo the session id")
         }
         let suite = match CipherSuite.fromCode(sh.suite) {
             Some(s) => s
-            None => raise Error.illegal("tls: server chose a cipher suite that wasn't offered")
+            None => return Error.illegal("tls: server chose a cipher suite that wasn't offered")
         }
         var offered = false
         for s in config.inner.suites.iter() {
@@ -100,24 +100,24 @@ implement Connection {
             }
         }
         if !offered {
-            raise Error.illegal("tls: server chose a cipher suite that wasn't offered")
+            return Error.illegal("tls: server chose a cipher suite that wasn't offered")
         }
         if self.seenRetry && self.suite != Some(suite) {
-            raise Error.illegal("tls: server changed cipher suite after HelloRetryRequest")
+            return Error.illegal("tls: server changed cipher suite after HelloRetryRequest")
         }
 
         if sh.isRetry() {
             if self.seenRetry {
-                raise Error.unexpected("tls: second HelloRetryRequest")
+                return Error.unexpected("tls: second HelloRetryRequest")
             }
             self.seenRetry = true
             self.suite = Some(suite)
             let group = match sh.selectedGroup {
                 Some(code) => match Group.fromCode(code) {
                     Some(g) => g
-                    None => raise Error.illegal("tls: HelloRetryRequest asks for an unknown group")
+                    None => return Error.illegal("tls: HelloRetryRequest asks for an unknown group")
                 }
-                None => raise Error.illegal("tls: HelloRetryRequest names no group")
+                None => return Error.illegal("tls: HelloRetryRequest names no group")
             }
             var allowed = false
             for g in config.inner.groups.iter() {
@@ -131,7 +131,7 @@ implement Connection {
                 }
             }
             if !allowed {
-                raise Error.illegal("tls: HelloRetryRequest asks for a group that can't be used")
+                return Error.illegal("tls: HelloRetryRequest asks for a group that can't be used")
             }
             let first = self.transcript.clone()
             self.hashFirstClientHello(first.asSlice())
@@ -151,7 +151,7 @@ implement Connection {
 
         let (groupCode, serverShare) = match &sh.keyShare {
             Some((g, s)) => (*g, s.clone())
-            None => raise Error.new(ErrorKind.HandshakeFailed, ALERT_MISSING_EXTENSION, "tls: server sent no key share")
+            None => return Error.new(ErrorKind.HandshakeFailed, ALERT_MISSING_EXTENSION, "tls: server sent no key share")
         }
         var shared: Option<Vec<uint8>> = None
         var chosen: Option<Group> = None
@@ -163,7 +163,7 @@ implement Connection {
         }
         let secret = match shared {
             Some(s) => s
-            None => raise Error.illegal("tls: server key share is for a group that wasn't offered")
+            None => return Error.illegal("tls: server key share is for a group that wasn't offered")
         }
         self.shares = Vec.new()
         self.group = chosen
@@ -184,7 +184,7 @@ implement Connection {
         self.state = State.ClientWaitEncryptedExtensions
     }
 
-    func clientEncryptedExtensions(&mut self, raw: &[uint8], body: &[uint8]) raises Error {
+    func clientEncryptedExtensions(&mut self, raw: &[uint8], body: &[uint8]) -> error<Error> {
         let config = self.clientConfig()
         var d = Dec.new(body)
         var ed = Dec.new(d.vec16()?)
@@ -203,18 +203,18 @@ implement Connection {
                     }
                 }
                 if !offered {
-                    raise Error.illegal("tls: server chose an application protocol that wasn't offered")
+                    return Error.illegal("tls: server chose an application protocol that wasn't offered")
                 }
                 self.alpn = Some(toVec(proto))
             } else if kind == EXT_EARLY_DATA || kind == EXT_KEY_SHARE || kind == EXT_SUPPORTED_VERSIONS || kind == EXT_PRE_SHARED_KEY {
-                raise Error.new(ErrorKind.Unsupported, ALERT_UNSUPPORTED_EXTENSION, "tls: unexpected extension in EncryptedExtensions")
+                return Error.new(ErrorKind.Unsupported, ALERT_UNSUPPORTED_EXTENSION, "tls: unexpected extension in EncryptedExtensions")
             }
         }
         self.transcript.extendFromSlice(raw)
         self.state = State.ClientWaitCertificateOrRequest
     }
 
-    func clientCertificateRequest(&mut self, raw: &[uint8], body: &[uint8]) raises Error {
+    func clientCertificateRequest(&mut self, raw: &[uint8], body: &[uint8]) -> error<Error> {
         var d = Dec.new(body)
         let context = toVec(d.vec8()?)
         var ed = Dec.new(d.vec16()?)
@@ -231,20 +231,20 @@ implement Connection {
             }
         }
         if schemes.isEmpty() {
-            raise Error.new(ErrorKind.HandshakeFailed, ALERT_MISSING_EXTENSION, "tls: CertificateRequest has no signature_algorithms")
+            return Error.new(ErrorKind.HandshakeFailed, ALERT_MISSING_EXTENSION, "tls: CertificateRequest has no signature_algorithms")
         }
         self.certRequest = Some((context, schemes))
         self.transcript.extendFromSlice(raw)
         self.state = State.ClientWaitCertificate
     }
 
-    func clientCertificate(&mut self, raw: &[uint8], body: &[uint8]) raises Error {
+    func clientCertificate(&mut self, raw: &[uint8], body: &[uint8]) -> error<Error> {
         let (context, chain) = parseCertificate(body)?
         if !context.isEmpty() {
-            raise Error.illegal("tls: server certificate has a request context")
+            return Error.illegal("tls: server certificate has a request context")
         }
         if chain.isEmpty() {
-            raise Error.decode("tls: server sent no certificate")
+            return Error.decode("tls: server sent no certificate")
         }
         let name = self.serverName.clone().unwrap()
         self.clientConfig().verify(chain.asSlice(), name.asStr())?
@@ -253,13 +253,13 @@ implement Connection {
         self.state = State.ClientWaitCertificateVerify
     }
 
-    func clientFinished(&mut self, raw: &[uint8], body: &[uint8]) raises Error {
+    func clientFinished(&mut self, raw: &[uint8], body: &[uint8]) -> error<Error> {
         let config = self.clientConfig()
         let h = self.hash()
         let suite = self.suite.unwrap()
         let expected = h.finishedMac(self.serverHs.asSlice(), self.transcriptHash().asSlice())
         if !constantTimeEquals(expected.asSlice(), body) {
-            raise Error.new(ErrorKind.HandshakeFailed, ALERT_DECRYPT_ERROR, "tls: server Finished doesn't verify")
+            return Error.new(ErrorKind.HandshakeFailed, ALERT_DECRYPT_ERROR, "tls: server Finished doesn't verify")
         }
         self.transcript.extendFromSlice(raw)
         let th = self.transcriptHash()

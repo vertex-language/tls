@@ -21,13 +21,13 @@ import io from "io"
 import { HostPort, Host, TcpListener, TcpStream } from "net"
 
 /// Connects to `addr` (`host:port`) with the default settings.
-public async func connect(addr: &string) raises Error -> Stream<TcpStream> {
+public async func connect(addr: &string) -> (Stream<TcpStream>, error<Error>) {
     connectWith(addr, ClientConfig.new()).await?
 }
 
 /// Connects to `addr` (`host:port`) with `config`. The host is the name
 /// checked against the server's certificate and sent as SNI.
-public async func connectWith(addr: &string, config: ClientConfig) raises Error -> Stream<TcpStream> {
+public async func connectWith(addr: &string, config: ClientConfig) -> (Stream<TcpStream>, error<Error>) {
     let hp = parseAddress(addr)?
     let tcp = TcpStream.connect(hp.clone()).await?
     let name = format("{}", hp.host())
@@ -35,12 +35,12 @@ public async func connectWith(addr: &string, config: ClientConfig) raises Error 
 }
 
 /// `connect` for blocking code.
-public func connectBlocking(addr: &string) raises Error -> Stream<TcpStream> {
+public func connectBlocking(addr: &string) -> (Stream<TcpStream>, error<Error>) {
     connectWithBlocking(addr, ClientConfig.new())?
 }
 
 /// `connectWith` for blocking code.
-public func connectWithBlocking(addr: &string, config: ClientConfig) raises Error -> Stream<TcpStream> {
+public func connectWithBlocking(addr: &string, config: ClientConfig) -> (Stream<TcpStream>, error<Error>) {
     let hp = parseAddress(addr)?
     let tcp = TcpStream.connectBlocking(hp.clone())?
     let name = format("{}", hp.host())
@@ -48,14 +48,14 @@ public func connectWithBlocking(addr: &string, config: ClientConfig) raises Erro
 }
 
 /// Listens on `addr` and accepts TLS connections with `config`.
-public async func listen(addr: &string, config: ServerConfig) raises Error -> Listener<TcpListener> {
+public async func listen(addr: &string, config: ServerConfig) -> (Listener<TcpListener>, error<Error>) {
     Listener.new(TcpListener.bind(addr).await?, config)
 }
 
-func parseAddress(addr: &string) raises Error -> HostPort {
-    try {
-        addr.parse<HostPort>()?
-    } except {
-        raise Error.local("tls: address must be host:port")
+func parseAddress(addr: &string) -> (HostPort, error<Error>) {
+    let (hostPort, err) = addr.parse<HostPort>()
+    if err != nil {
+        return (nil, Error.local("tls: address must be host:port"))
     }
+    hostPort
 }

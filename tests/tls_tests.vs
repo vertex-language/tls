@@ -15,7 +15,7 @@ func text(bytes: &[uint8]) -> string {
 }
 
 /// Moves bytes between two connections until neither has anything to say.
-func pump(client: &mut Connection, server: &mut Connection) raises tls.Error {
+func pump(client: &mut Connection, server: &mut Connection) -> error<tls.Error> {
     var rounds = 0
     loop {
         rounds += 1

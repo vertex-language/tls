@@ -14,7 +14,7 @@ import { TcpListener } from "net"
 import testing from "tls/testing"
 import "task"
 
-async func main() raises tls.Error {
+async func main() -> error<tls.Error> {
     let args = env.args()
     let addr = if args.len() > 1 { args[1].clone() } else { "127.0.0.1:8443".toString() }
     let ca = testing.Authority.new()
@@ -27,15 +27,17 @@ async func main() raises tls.Error {
         let (tcp, peer) = listener.accept().await?
         let config = config.clone()
         task.spawn(async {
-            var stream = try { config.accept(tcp).await? } except e {
-                println("{peer}: handshake failed: {e}")
+            var (stream, err) = config.accept(tcp).await
+            if err != nil {
+                println("{peer}: handshake failed: {err}")
                 return
             }
             println("{peer}: {} {} alpn={:?}", stream.info().cipherSuite(), stream.info().group(), stream.info().alpn())
             var buf: [uint8; 4096] = [0; 4096]
             loop {
-                let n = try { stream.read(&mut buf).await? } except e {
-                    println("{peer}: {e}")
+                let (n, err) = stream.read(&mut buf).await
+                if err != nil {
+                    println("{peer}: {err}")
                     break
                 }
                 if n == 0 { break }

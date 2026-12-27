@@ -38,7 +38,7 @@ implement<L: net.Listener> net.Listener for Listener<L> {
     type Address = L.Address
 
     /// Waits for a client and runs its handshake.
-    async func accept(&self) raises io.Error -> (Stream<L.Stream>, L.Address) {
+    async func accept(&self) -> (Stream<L.Stream>, L.Address, error<io.Error>) {
         loop {
             let (stream, address) = self.inner.accept().await?
             match self.config.accept(stream).await {
@@ -50,5 +50,5 @@ implement<L: net.Listener> net.Listener for Listener<L> {
         }
     }
 
-    func localAddress(&self) raises io.Error -> L.Address { self.inner.localAddress()? }
+    func localAddress(&self) -> (L.Address, error<io.Error>) { self.inner.localAddress()? }
 }
